@@ -594,22 +594,23 @@
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
   const statusOf = (entry) => {
-    if (!entry) return 'warn';
+    if (!entry) return 'unknown';
     const s = String(entry.status || '').toLowerCase();
     if (s === 'ok' || s === 'success' || s === 'good') return 'good';
     if (s === 'fail' || s === 'failed' || s === 'failure' || s === 'error') return 'bad';
     if (s === 'partial' || s === 'warn' || s === 'warning' || s === 'degraded') return 'warn';
     // Fallback by rate
-    const rate = Number(entry.successRatePct);
-    if (!isNaN(rate)) {
+    const raw = entry.successRatePct;
+    const rate = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
+    if (Number.isFinite(rate) && rate >= 0 && rate <= 100) {
       if (rate >= 95) return 'good';
       if (rate >= 50) return 'warn';
       return 'bad';
     }
-    return 'warn';
+    return 'unknown';
   };
 
-  const statusGlyph = (cls) => cls === 'good' ? '✓' : cls === 'bad' ? '✗' : '!';
+  const statusGlyph = (cls) => cls === 'good' ? '✓' : cls === 'bad' ? '✗' : cls === 'warn' ? '!' : '?';
 
   const fetchJson = async (path) => {
     const r = await fetch(path, { cache: 'no-store' });
@@ -618,7 +619,7 @@
   };
 
   // --- Renderers ----------------------------------------------------------
-  function renderHero(summary, timeline) {
+  function renderHero(summary, timeline, timelineAvailable) {
     const latest = (timeline && timeline.length) ? timeline[0] : null;
     const lastTs = (summary && summary.lastRunTs) || (latest && latest.ts) || null;
     const lastStatus = (summary && summary.lastRunStatus) || (latest && latest.status) || null;
@@ -637,6 +638,10 @@
       '<span>Last run: <strong>' + escapeHtml(label) + '</strong>' +
       (lastTs ? ' · ' + escapeHtml(fmtRel(lastTs)) : '') + '</span></span>'
     );
+
+    if (!timelineAvailable) {
+      parts.push('<span class="pill warn">Timeline unavailable</span>');
+    }
 
     if (latest) {
       const att = Number(latest.attempted) || 40;
@@ -665,7 +670,9 @@
     }
     pills.innerHTML = parts.join('');
 
-    // KPIs
+    // Never present a number from the previous refresh as a new reading.
+    for (const id of ['kpiRate', 'kpiRuns', 'kpiChanges']) $(id).textContent = '—';
+    for (const id of ['kpiRateSub', 'kpiRunsSub', 'kpiChangesSub']) $(id).textContent = '';
     if (summary) {
       $('kpiRate').textContent = fmtPct(summary.last24hSuccessRatePct);
       $('kpiRateSub').textContent = 'across ' + fmtNum(summary.last24hRuns) + ' runs';
@@ -680,10 +687,12 @@
     }
   }
 
-  function renderTimeline(timeline) {
+  function renderTimeline(timeline, available) {
     const wrap = $('timelineList');
     if (!timeline || !timeline.length) {
-      wrap.innerHTML = '<div class="empty">First run pending &mdash; should appear within the hour.</div>';
+      wrap.innerHTML = available
+        ? '<div class="empty">No runs in the published timeline yet.</div>'
+        : '<div class="empty">Could not load the timeline. It will be checked again automatically.</div>';
       return;
     }
     // Newest first
@@ -898,14 +907,15 @@
       fetchJson('data/agent-log.json'),
     ]);
 
-    const timeline = results[0].status === 'fulfilled' && Array.isArray(results[0].value) ? results[0].value : [];
+    const timelineAvailable = results[0].status === 'fulfilled' && Array.isArray(results[0].value);
+    const timeline = timelineAvailable ? results[0].value : [];
     const latestChanges = results[1].status === 'fulfilled' ? results[1].value : null;
     const summary = results[2].status === 'fulfilled' ? results[2].value : null;
     const captchas = results[3].status === 'fulfilled' && Array.isArray(results[3].value) ? results[3].value : [];
     const agentLog = results[4].status === 'fulfilled' && Array.isArray(results[4].value) ? results[4].value : [];
 
-    renderHero(summary, timeline);
-    renderTimeline(timeline);
+    renderHero(summary, timeline, timelineAvailable);
+    renderTimeline(timeline, timelineAvailable);
     renderChanges(latestChanges);
     renderCaptchas(captchas);
     renderHeal(timeline);
@@ -913,10 +923,6 @@
 
     $('lastRefresh').textContent = new Date().toLocaleString();
 
-    if (!timeline.length && results[0].status === 'rejected') {
-      $('statusPills').innerHTML =
-        '<span class="pill warn"><span class="dot"></span><span>First run pending &mdash; <strong>no timeline.json yet</strong></span></span>';
-    }
   }
 
   loadAll().catch((e) => {
